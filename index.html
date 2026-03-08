@@ -210,7 +210,12 @@
           ></textarea>
 
           <div class="controls">
-            <label class="small">Reference images (optional)</label>
+            <label class="small">Instagram post URL (optional)</label>
+            <div style="display:flex; gap:4px; align-items:center;">
+              <input id="instaurl" type="text" placeholder="https://www.instagram.com/p/..." style="flex:1" />
+              <button id="loadInsta" class="secondary" style="padding:6px 10px; font-size:13px">Load</button>
+            </div>
+            <label class="small" style="margin-top:8px">Reference images (optional)</label>
             <input id="files" type="file" accept="image/*" multiple />
             <div id="previews" class="previews"></div>
 
@@ -249,6 +254,8 @@
     <script src="https://js.puter.com/v2/"></script>
     <script>
       const promptEl = document.getElementById("prompt");
+      const instaUrlEl = document.getElementById("instaurl");
+      const loadInstaBtn = document.getElementById("loadInsta");
       const filesEl = document.getElementById("files");
       const previewsEl = document.getElementById("previews");
       const modelEl = document.getElementById("model");
@@ -258,24 +265,117 @@
       const status = document.getElementById("status");
       const compareCheck = document.getElementById("compare");
 
-      // helper to render selected files as cards in the preview area
-      function showPreviews(files) {
+      // fetch images from an Instagram post URL using a CORS proxy
+      async function fetchInstagramImages(url) {
+        // proxy for HTML retrieval (any CORS-friendly proxy)
+        const textProxy = 'https://api.allorigins.win/raw?url=';
+        const res = await fetch(textProxy + encodeURIComponent(url));
+        const text = await res.text();
+        let images = [];
+        // look for OpenGraph image
+        const ogs = [...text.matchAll(/property="og:image" content="([^"]+)"/g)];
+        ogs.forEach(m => images.push(m[1]));
+        // try JSON-LD script
+        const ldMatch = text.match(/<script type="application\/ld\+json">([\s\S]+?)<\/script>/);
+        if (ldMatch) {
+          try {
+            const data = JSON.parse(ldMatch[1]);
+            if (data.image) {
+              if (Array.isArray(data.image)) images = images.concat(data.image);
+              else images.push(data.image);
+            }
+          } catch (e) {
+            /* ignore parse errors */
+          }
+        }
+        images = [...new Set(images)];
+        if (images.length === 0) return [];
+        // for binary images we use a more reliable public proxy
+        const imgProxy = 'https://corsproxy.io/?';
+        const results = [];
+        for (const src of images) {
+          try {
+            const r = await fetch(imgProxy + encodeURIComponent(src));
+            if (!r.ok) throw new Error(`status ${r.status}`);
+            const blob = await r.blob();
+            if (!blob.type.startsWith('image/')) {
+              console.warn('proxy returned non-image blob', blob.type, src);
+              results.push({ url: src, failed: true });
+              continue;
+            }
+            const ext = blob.type.split('/')[1] || 'jpg';
+            results.push({ file: new File([blob], `insta.${ext}`, { type: blob.type }) });
+          } catch (e) {
+            console.warn('failed to fetch image via proxy', src, e);
+            results.push({ url: src, failed: true });
+          }
+        }
+        return results;
+      }
+
+      // helper to render selected items (file or url) as cards in the preview area
+      function showPreviews(items) {
         previewsEl.innerHTML = "";
-        if (!files) return;
-        [...files].forEach((f, i) => {
-          const img = document.createElement("img");
-          img.src = URL.createObjectURL(f);
-          img.onload = () => URL.revokeObjectURL(img.src);
+        if (!items) return;
+        items.forEach((itm, i) => {
+          let img = document.createElement("img");
+          if (itm.file) {
+            img.src = URL.createObjectURL(itm.file);
+            img.dataset.mime = itm.file.type || "";
+            img.onload = () => URL.revokeObjectURL(img.src);
+          } else if (itm.url) {
+            img.src = itm.url;
+            img.dataset.mime = "";
+          }
           const card = makeCard(`Input ${i + 1}`, img, null);
           card.style.maxWidth = "140px";
+          if (itm.failed) {
+            const warn = document.createElement("div");
+            warn.style.color = "#f55";
+            warn.style.fontSize = "12px";
+            warn.textContent = "(proxy failed, original URL retained)";
+            card.appendChild(warn);
+          }
           previewsEl.appendChild(card);
         });
       }
+
+      // load Instagram images when button clicked
+      loadInstaBtn.addEventListener("click", async () => {
+        const url = instaUrlEl.value.trim();
+        if (!url) return;
+        setStatus("Fetching Instagram images...", true);
+        try {
+          const fetched = await fetchInstagramImages(url);
+          if (fetched.length) {
+            const dt = new DataTransfer();
+            let added = 0;
+            fetched.forEach((item) => {
+              if (item.file) {
+                dt.items.add(item.file);
+                added++;
+              }
+            });
+            filesEl.files = dt.files;
+            showPreviews(fetched);
+            setStatus(`Loaded ${added} image${added!==1?'s':''} (${
+              fetched.length - added
+            }proxy failures).`);
+          } else {
+            setStatus("No images found in that post.");
+          }
+        } catch (e) {
+          console.error(e);
+          setStatus("Failed to load Instagram images.");
+        }
+      });
 
       // update preview gallery when user picks files
       filesEl.addEventListener("change", () => {
         showPreviews(filesEl.files);
       });
+
+
 
       function setStatus(msg, busy = false) {
         status.innerHTML = msg
@@ -391,13 +491,16 @@
         dlBtn.onclick = () => {
           const src = imgEl.src;
           if (!src) return;
-          // If data URL, just download directly
           const a = document.createElement("a");
           a.style.display = "none";
           a.href = src;
-          // choose extension from mime if available
+          // choose extension from mime if available (stored on img dataset)
           let ext = "png";
-          if (src.startsWith("data:")) {
+          const mimeHint = imgEl.dataset.mime;
+          if (mimeHint) {
+            const parts = mimeHint.split("/");
+            if (parts[1]) ext = parts[1];
+          } else if (src.startsWith("data:")) {
             const m = src.match(/^data:([^;]+);/);
             if (m && m[1]) {
               const mime = m[1];
@@ -718,6 +821,7 @@
 
       clearBtn.addEventListener("click", () => {
         promptEl.value = "";
+        instaUrlEl.value = "";
         filesEl.value = "";
         previewsEl.innerHTML = "";
         outputs.innerHTML = "";

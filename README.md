@@ -16,6 +16,9 @@ This repository is a static single-page app that uses the Puter JavaScript SDK (
 
 These changes satisfy the user request to upload multiple images, see them in a nice UI, and send a combined input to Nano Banana 1 with text prompts.
 
+- **Instagram integration** – you can paste a public Instagram post URL into the new field and click **Load**; the script will fetch the post HTML via a CORS proxy, extract any image URLs, download them client‑side through a binary‑capable proxy (`corsproxy.io` by default), and populate the preview/gallery. The resulting files behave identically to normal uploads (download buttons, combination logic, etc.).
+  • The image fetch is resilient: failed or non‑image responses are skipped, and the loader will still succeed for the other pictures.
+
 ## Recommended GitHub Pages deployment (simple)
 
 1. Create a GitHub repository (or use the existing one).
