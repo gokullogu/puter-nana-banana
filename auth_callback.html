@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Auth callback</title>
+    <style>
+      body {
+        font-family: system-ui, Arial;
+        background: #071028;
+        color: #e6eef8;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        height: 100vh;
+        margin: 0;
+      }
+      .box {
+        max-width: 520px;
+        width: 100%;
+        padding: 20px;
+        border-radius: 10px;
+        background: rgba(255, 255, 255, 0.02);
+        text-align: center;
+      }
+      .btn {
+        display: inline-block;
+        margin-top: 14px;
+        padding: 10px 14px;
+        background: #3b82f6;
+        color: white;
+        border-radius: 8px;
+        text-decoration: none;
+      }
+      .muted {
+        color: #94a3b8;
+        font-size: 14px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="box">
+      <h2>Signing in...</h2>
+      <div id="msg" class="muted">
+        Please wait while we finish signing you in.
+      </div>
+      <div id="action"></div>
+    </div>
+
+    <script>
+      // Extract token-like data from query or hash.
+      (function () {
+        function parseQuery(q) {
+          const o = {};
+          if (!q) return o;
+          q.replace(/^\?/, "")
+            .split("&")
+            .forEach((pair) => {
+              if (!pair) return;
+              const [k, v] = pair.split("=");
+              try {
+                o[decodeURIComponent(k)] = decodeURIComponent(v || "");
+              } catch (e) {
+                o[k] = v;
+              }
+            });
+          return o;
+        }
+
+        function parseHash(h) {
+          const o = {};
+          if (!h) return o;
+          h.replace(/^#/, "")
+            .split("&")
+            .forEach((pair) => {
+              if (!pair) return;
+              const [k, v] = pair.split("=");
+              try {
+                o[decodeURIComponent(k)] = decodeURIComponent(v || "");
+              } catch (e) {
+                o[k] = v;
+              }
+            });
+          return o;
+        }
+
+        const q = parseQuery(window.location.search || "");
+        const h = parseHash(window.location.hash || "");
+        // Combine with precedence for hash (common for implicit flows)
+        const payload = Object.assign({}, q, h);
+
+        const msgEl = document.getElementById("msg");
+        const actionEl = document.getElementById("action");
+
+        // If there is nothing parsed, show instructions
+        if (!payload || Object.keys(payload).length === 0) {
+          msgEl.textContent = "No authentication data found in URL.";
+          actionEl.innerHTML =
+            '<div style="margin-top:12px;"><a class="btn" href="#" onclick="window.close();return false;">Close</a></div>';
+          return;
+        }
+
+        // Store a marker in localStorage so other tabs can pick it up.
+        try {
+          localStorage.setItem(
+            "putter_auth",
+            JSON.stringify({
+              ts: Date.now(),
+              data: payload,
+            })
+          );
+        } catch (e) {
+          console.warn("Failed writing auth to localStorage", e);
+        }
+
+        // If this window was opened as a popup and has an opener, postMessage
+        try {
+          if (window.opener && !window.opener.closed) {
+            window.opener.postMessage(
+              {
+                __putter_auth: JSON.stringify({
+                  ts: Date.now(),
+                  data: payload,
+                }),
+              },
+              "*"
+            );
+            msgEl.textContent = "Sign-in complete. This window will close.";
+            // Try to close after a short delay
+            setTimeout(() => {
+              try {
+                window.close();
+              } catch (e) {}
+            }, 900);
+            return;
+          }
+        } catch (e) {
+          console.warn("postMessage failed", e);
+        }
+
+        // Otherwise, inform the user to return to the original tab where the
+        // app will detect the `putter_auth` storage entry.
+        msgEl.innerHTML =
+          "Sign-in complete. You can now return to the app tab.";
+        actionEl.innerHTML =
+          '<div style="margin-top:12px;"><a class="btn" href="javascript:window.close()">Close</a></div>';
+      })();
+    </script>
+  </body>
+</html>

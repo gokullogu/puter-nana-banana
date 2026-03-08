@@ -247,6 +247,67 @@
     <!-- Puter.js CDN (per Puter tutorial) -->
     <script src="https://js.puter.com/v2/"></script>
     <script>
+      // --- Mobile / popup auth helpers ---
+      // When OAuth on mobile opens as a new tab (no opener), the callback page
+      // will write a key to localStorage (`putter_auth`). The main page listens
+      // for storage events and reloads so the Puter SDK can pick up the session.
+      // If the popup/tab has an opener, the callback will postMessage instead.
+
+      function handleAuthNotification(payload) {
+        // payload may be a string (raw token) or JSON string
+        console.log("Auth notification received", payload);
+        // As a conservative approach, reload so the Puter SDK picks up cookies
+        // / session changed by the callback. Alternatively, you may use a
+        // dedicated SDK method if Puter exposes one to set the token.
+        try {
+          setStatus("Signed in. Reloading to continue...", false);
+        } catch (e) {
+          // setStatus may not be defined yet; ignore
+        }
+        // small delay to show message
+        setTimeout(() => {
+          try {
+            // remove the storage key (cleanup)
+            localStorage.removeItem("putter_auth");
+          } catch (e) {}
+          location.reload();
+        }, 800);
+      }
+
+      // Listen for postMessage from auth popup (preferred when opener exists)
+      window.addEventListener("message", (ev) => {
+        try {
+          if (!ev.data) return;
+          // namespace the message so we don't accidentally pick other messages
+          if (ev.data && ev.data.__putter_auth) {
+            handleAuthNotification(ev.data.__putter_auth);
+          }
+        } catch (e) {
+          console.warn("Error handling auth message", e);
+        }
+      });
+
+      // Listen for storage events (works when callback writes to localStorage
+      // and the auth flow opened in a new tab on mobile)
+      window.addEventListener("storage", (ev) => {
+        if (!ev) return;
+        if (ev.key === "putter_auth" && ev.newValue) {
+          handleAuthNotification(ev.newValue);
+        }
+      });
+
+      // On load, if an auth marker exists (e.g. returned while this tab was
+      // inactive), handle it now.
+      try {
+        const existing = localStorage.getItem("putter_auth");
+        if (existing) {
+          // small timeout so the UI can initialize
+          setTimeout(() => handleAuthNotification(existing), 300);
+        }
+      } catch (e) {}
+
+      // --- end auth helpers ---
+
       const promptEl = document.getElementById("prompt");
       const fileEl = document.getElementById("file");
       const modelEl = document.getElementById("model");
@@ -364,6 +425,12 @@
 
       // Try to normalize many possible response shapes into an HTMLImageElement
       function normalizeToImageElement(resp) {
+        // Quick debugging: if something goes wrong, log the raw response
+        // (developers can remove or lower this in production)
+        try {
+          console.debug("normalizeToImageElement input:", resp);
+        } catch (e) {}
+
         // If already an image element
         if (isImageElement(resp)) return resp;
 
@@ -374,70 +441,123 @@
           return img;
         }
 
-        // If it's an object, try to find common fields
-        const searchForString = (o) => {
-          if (!o || typeof o !== "object") return null;
-          // direct fields
+        // Helper to coerce a raw base64 or data URL to an <img>
+        const makeImgFromString = (s) => {
+          if (!s) return null;
+          // data: URL
+          if (/^data:/i.test(s)) {
+            const img = document.createElement("img");
+            img.src = s;
+            return img;
+          }
+          // plain base64 (very long string of base64 chars)
+          if (
+            /^[A-Za-z0-9+/=\s]+$/.test(s) &&
+            s.replace(/\s+/g, "").length > 100
+          ) {
+            const img = document.createElement("img");
+            img.src = "data:image/png;base64," + s.replace(/\s+/g, "");
+            return img;
+          }
+          // otherwise treat as URL
+          try {
+            const img = document.createElement("img");
+            img.crossOrigin = "anonymous";
+            img.src = s;
+            return img;
+          } catch (e) {
+            return null;
+          }
+        };
+
+        // Search common keys and nested structures for a string that looks like
+        // a URL or base64 payload.
+        const searchForString = (o, depth = 0) => {
+          if (!o || depth > 6) return null;
+          if (typeof o === "string") return o;
+          if (typeof o !== "object") return null;
+
           const candidates = [
-            "src",
-            "url",
+            "output_image",
+            "output_image_base64",
+            "output_image_b64",
+            "output",
+            "outputs",
             "image",
+            "images",
+            "url",
+            "src",
             "data_url",
             "dataUrl",
             "data",
             "b64",
             "base64",
             "b64_json",
-            "output_image",
-            "output_image_base64",
+            "image_base64",
+            "imageB64",
+            "result",
+            "artifact",
+            "content",
+            "blob",
           ];
+
           for (const k of candidates) {
             if (k in o) {
               const v = o[k];
               if (typeof v === "string") return v;
-              if (Array.isArray(v) && v.length > 0 && typeof v[0] === "string")
-                return v[0];
-            }
-          }
-          // nested arrays/objects
-          for (const k in o) {
-            const v = o[k];
-            if (typeof v === "string") return v;
-            if (Array.isArray(v)) {
-              for (const item of v) {
-                const found = searchForString(item);
+              if (Array.isArray(v) && v.length > 0) {
+                // prefer string element
+                for (const item of v) {
+                  if (typeof item === "string") return item;
+                }
+                // otherwise recurse into first object element
+                for (const item of v) {
+                  const found = searchForString(item, depth + 1);
+                  if (found) return found;
+                }
+              } else if (typeof v === "object") {
+                const found = searchForString(v, depth + 1);
                 if (found) return found;
               }
-            } else if (typeof v === "object") {
-              const found = searchForString(v);
-              if (found) return found;
+            }
+          }
+
+          // Fallback: scan all properties
+          for (const k in o) {
+            try {
+              const v = o[k];
+              if (typeof v === "string") {
+                // quick heuristic: urls and base64 blobs
+                if (/^(https?:\/\/)|^(data:)|^[A-Za-z0-9+/=\s]{100,}/i.test(v))
+                  return v;
+              }
+              if (Array.isArray(v)) {
+                for (const item of v) {
+                  const found = searchForString(item, depth + 1);
+                  if (found) return found;
+                }
+              } else if (typeof v === "object") {
+                const found = searchForString(v, depth + 1);
+                if (found) return found;
+              }
+            } catch (e) {
+              // ignore property access errors
             }
           }
           return null;
         };
 
-        const found = searchForString(resp);
-        if (found) {
-          // if it's raw base64 without data:, assume png
-          if (/^data:/.test(found)) {
-            const img = document.createElement("img");
-            img.src = found;
-            return img;
+        try {
+          const found = searchForString(resp);
+          if (found) {
+            const img = makeImgFromString(found);
+            if (img) return img;
           }
-          if (/^[A-Za-z0-9+/=\s]+$/.test(found) && found.length > 100) {
-            // looks like base64 blob - build data url
-            const img = document.createElement("img");
-            img.src = "data:image/png;base64," + found.replace(/\s+/g, "");
-            return img;
-          }
-          // otherwise treat as URL
-          const img = document.createElement("img");
-          img.crossOrigin = "anonymous";
-          img.src = found;
-          return img;
+        } catch (e) {
+          console.warn("Error searching for image string", e);
         }
 
-        // OpenAI-like response where base64 is in data[0].b64_json
+        // OpenAI-like: data[0].b64_json or data[0].image
         try {
           if (
             resp &&
@@ -451,16 +571,32 @@
               img.src = "data:image/png;base64," + d0.b64_json;
               return img;
             }
+            // sometimes nested under image
+            if (d0.image && typeof d0.image === "string") {
+              const ii = makeImgFromString(d0.image);
+              if (ii) return ii;
+            }
           }
         } catch (e) {
           /* ignore */
         }
 
-        // No image found
+        // If we reach here, no image was found. Throw a descriptive error and
+        // include a truncated snapshot of the response for debugging.
         const err = new Error(
           "Failed to extract image URL from model response"
         );
-        err.details = resp;
+        try {
+          // include up to 32k chars of JSON to avoid huge objects
+          err.details = JSON.stringify(resp, null, 2).slice(0, 32768);
+        } catch (e) {
+          try {
+            err.details = String(resp);
+          } catch (e2) {
+            err.details = "[unserializable response]";
+          }
+        }
+        console.error(err.message, err.details);
         throw err;
       }
 
