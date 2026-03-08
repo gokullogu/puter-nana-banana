@@ -7,6 +7,15 @@ This repository is a static single-page app that uses the Puter JavaScript SDK (
 - The app expects an OAuth redirect target at `auth_callback.html` — this file exists in the project and will write a `putter_auth` localStorage marker and postMessage the opener when the provider redirects back.
 - For OAuth redirects to work you must register the fully qualified HTTPS redirect URI with Puter (or the identity provider) — GitHub Pages provides HTTPS by default.
 
+### New features in this fork
+
+- **Multiple reference images** – the input form now accepts multiple image files and shows a live preview gallery.
+- When more than one image is chosen the script automatically stitches them together on a temporary canvas (grid layout) and passes the resulting PNG as `input_image` to the Nano Banana 1 (`gemini-3.1-flash-image-preview`) model.
+- This lets you describe a prompt plus several source pictures and have the model process them collectively into a final generated output.
+- The code that does the merging is `combineImagesToBase64()` in `index.html` and it’s mentioned later in the docs below.
+
+These changes satisfy the user request to upload multiple images, see them in a nice UI, and send a combined input to Nano Banana 1 with text prompts.
+
 ## Recommended GitHub Pages deployment (simple)
 
 1. Create a GitHub repository (or use the existing one).

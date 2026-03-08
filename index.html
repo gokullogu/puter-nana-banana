@@ -210,8 +210,9 @@
           ></textarea>
 
           <div class="controls">
-            <label class="small">Reference image (optional)</label>
-            <input id="file" type="file" accept="image/*" />
+            <label class="small">Reference images (optional)</label>
+            <input id="files" type="file" accept="image/*" multiple />
+            <div id="previews" class="previews"></div>
 
             <label class="small">Model</label>
             <select id="model">
@@ -248,13 +249,33 @@
     <script src="https://js.puter.com/v2/"></script>
     <script>
       const promptEl = document.getElementById("prompt");
-      const fileEl = document.getElementById("file");
+      const filesEl = document.getElementById("files");
+      const previewsEl = document.getElementById("previews");
       const modelEl = document.getElementById("model");
       const btn = document.getElementById("generate");
       const clearBtn = document.getElementById("clear");
       const outputs = document.getElementById("outputs");
       const status = document.getElementById("status");
       const compareCheck = document.getElementById("compare");
+
+      // helper to render selected files as cards in the preview area
+      function showPreviews(files) {
+        previewsEl.innerHTML = "";
+        if (!files) return;
+        [...files].forEach((f, i) => {
+          const img = document.createElement("img");
+          img.src = URL.createObjectURL(f);
+          img.onload = () => URL.revokeObjectURL(img.src);
+          const card = makeCard(`Input ${i + 1}`, img, null);
+          card.style.maxWidth = "140px";
+          previewsEl.appendChild(card);
+        });
+      }
+
+      // update preview gallery when user picks files
+      filesEl.addEventListener("change", () => {
+        showPreviews(filesEl.files);
+      });
 
       function setStatus(msg, busy = false) {
         status.innerHTML = msg
@@ -282,6 +303,63 @@
           fr.onerror = (e) => rej(e);
           fr.readAsDataURL(file);
         });
+      }
+
+      // combine multiple image files into a single base64 canvas output
+      async function combineImagesToBase64(files) {
+        if (!files || files.length === 0) return null;
+        // load all images
+        const imgs = await Promise.all(
+          [...files].map(
+            (f) =>
+              new Promise((res, rej) => {
+                const img = new Image();
+                img.crossOrigin = "anonymous";
+                img.onload = () => res(img);
+                img.onerror = rej;
+                img.src = URL.createObjectURL(f);
+              })
+          )
+        );
+        // choose max dimension per image based on count to keep payload reasonable
+        let maxDim = 512;
+        if (files.length > 4) maxDim = 256;
+        if (files.length > 9) maxDim = 128;
+
+        const resized = imgs.map((img) => {
+          const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+          return { img, w: img.width * scale, h: img.height * scale };
+        });
+
+        const cols = Math.ceil(Math.sqrt(resized.length));
+        const rows = Math.ceil(resized.length / cols);
+        const maxW = Math.max(...resized.map((r) => r.w));
+        const maxH = Math.max(...resized.map((r) => r.h));
+        const canvas = document.createElement("canvas");
+        canvas.width = cols * maxW;
+        canvas.height = rows * maxH;
+        const ctx = canvas.getContext("2d");
+        resized.forEach(({ img, w, h }, idx) => {
+          const x = (idx % cols) * maxW;
+          const y = Math.floor(idx / cols) * maxH;
+          ctx.drawImage(img, x, y, w, h);
+        });
+        // further downscale if total pixel count still too high
+        const totalPx = canvas.width * canvas.height;
+        const MAX_TOTAL = 3_000_000; // ~3MP final
+        if (totalPx > MAX_TOTAL) {
+          const factor = Math.sqrt(MAX_TOTAL / totalPx);
+          const tmp = document.createElement("canvas");
+          tmp.width = Math.floor(canvas.width * factor);
+          tmp.height = Math.floor(canvas.height * factor);
+          tmp.getContext("2d").drawImage(canvas, 0, 0, tmp.width, tmp.height);
+          canvas.width = tmp.width;
+          canvas.height = tmp.height;
+          ctx.clearRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(tmp, 0, 0);
+        }
+        const dataURL = canvas.toDataURL("image/png");
+        return { base64: dataURL.split(",")[1], mime: "image/png" };
       }
 
       function makeCard(title, imgEl, meta) {
@@ -490,8 +568,26 @@
         outputs.innerHTML = "";
 
         try {
-          const file = fileEl.files && fileEl.files[0];
-          const inputImageObj = await readFileAsBase64(file);
+          let inputImageObj = null;
+          const files = filesEl.files;
+          if (files && files.length > 0) {
+            if (files.length === 1) {
+              inputImageObj = await readFileAsBase64(files[0]);
+            } else {
+              inputImageObj = await combineImagesToBase64(files);
+            }
+          }
+          // warn if resulting payload is gigantic
+          if (
+            inputImageObj &&
+            inputImageObj.base64 &&
+            inputImageObj.base64.length > 5_000_000
+          ) {
+            setStatus(
+              "Combined image too large (please reduce number/size of inputs)."
+            );
+            return;
+          }
 
           const selectedModel = modelEl.value;
           const generateBoth = compareCheck.checked;
@@ -622,7 +718,8 @@
 
       clearBtn.addEventListener("click", () => {
         promptEl.value = "";
-        fileEl.value = "";
+        filesEl.value = "";
+        previewsEl.innerHTML = "";
         outputs.innerHTML = "";
         setStatus("");
       });
